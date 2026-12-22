@@ -1,0 +1,11 @@
+---
+title: Your post title here
+---
+
+Write in plain Markdown. Name the real file like this:
+
+    posts/2026-12-22-my-first-shavings.md
+
+The date comes from the file name. Add a line `draft: true` under the title to keep a post hidden.
+
+You can use # headings, *italics*, **bold**, `code`, > quotes, - lists, 1. lists, ``` code fences ```, and [links](https://example.org/). Raw HTML and images are deliberately not supported.
