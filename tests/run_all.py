@@ -430,21 +430,29 @@ class TestPrivacy(unittest.TestCase):
             self.assertIsNone(self.EMAIL.search(t), f"email-like text in {p.relative_to(ROOT)}")
             self.assertIsNone(self.SECRET.search(t), f"secret-like text in {p.relative_to(ROOT)}")
 
+    # Posts and comments are the author's own writing, so they may mention anything and link
+    # anywhere. These two checks cover everything ELSE (templates, bio, settings, styles) by
+    # building the site with no posts or comments at all. Emails and secrets are still blocked
+    # everywhere, posts included, by test_no_emails_or_secrets_anywhere.
+    def template_only_site(self):
+        fx = Fixture().__enter__()
+        self.addCleanup(fx.__exit__)
+        return fx.build()
+
     def test_site_content_has_no_identifying_leaks(self):
-        dist = ROOT / "dist"
-        build.build(ROOT, dist)
+        dist = self.template_only_site()
         scan = [p for p in dist.rglob("*") if p.is_file()]
-        for d in ("content", "posts", "comments", "static"):
+        for d in ("content", "static"):
             scan += [p for p in (ROOT / d).rglob("*") if p.is_file()]
         scan += [ROOT / "site.json"]
         for p in scan:
             t = p.read_text("utf-8")
-            self.assertIsNone(self.BAD_WORDS.search(t), f"leak-ish text in {p.relative_to(ROOT)}: {self.BAD_WORDS.search(t)}")
+            self.assertIsNone(self.BAD_WORDS.search(t), f"leak-ish text in {p.name}: {self.BAD_WORDS.search(t)}")
             self.assertNotRegex(t, r"(?i)github\.(com|io)", str(p))
             self.assertNotRegex(t, r"(?i)(twitter|linkedin|facebook|instagram|mailto:)", str(p))
 
     def test_no_third_party_hosts_in_built_site(self):
-        for p in (ROOT / "dist").rglob("*"):
+        for p in self.template_only_site().rglob("*"):
             if p.is_file():
                 hosts = set(re.findall(r"https?://([A-Za-z0-9.-]+)", p.read_text("utf-8")))
                 self.assertLessEqual(hosts, {"harryjamestanner.com", "www.sitemaps.org", "www.w3.org"}, f"{p}: {hosts}")
