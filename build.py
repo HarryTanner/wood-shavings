@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parent
 MAX_FILE_BYTES = 200_000
 MAX_TITLE = 140
 POST_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$")
-HANDLE = re.compile(r"^[A-Za-z0-9 _.\-']{1,40}$")
 FRONT_KEY = re.compile(r"^([a-z]+):[ \t]*(.*)$")
 REL_URL = re.compile(r"^/[A-Za-z0-9\-._~/#?=&%]*$")
 ABS_URL_CHARS = re.compile(r"^[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%()]+$")
@@ -32,9 +31,6 @@ ABS_URL_CHARS = re.compile(r"^[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%()]+$")
 FORBIDDEN_CHARS = re.compile(
     "[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u2028\u2029\ufeff]"
 )
-
-DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 CSP = (
     "default-src 'none'; style-src 'self'; img-src 'self'; "
@@ -259,12 +255,7 @@ def fmt_date(d):
     return d.isoformat()
 
 
-def rfc822(d):
-    return f"{DAYS[d.weekday()]}, {d.day:02d} {MONTHS[d.month - 1]} {d.year} 12:00:00 GMT"
-
-
-NAV = [("/", "Blog", "blog"), ("/archive/", "Archive", "archive"),
-       ("/comments/", "Comments", "comments"), ("/bio/", "Bio", "bio")]
+NAV = [("/", "Blog", "blog"), ("/archive/", "Archive", "archive")]
 
 
 def page(cfg, title, body, current, path, description=None, noindex=False):
@@ -275,7 +266,6 @@ def page(cfg, title, body, current, path, description=None, noindex=False):
     for href, label, key in NAV:
         cur = ' aria-current="page"' if key == current else ""
         nav.append(f'<li><a href="{href}"{cur}>{esc(label)}</a></li>')
-    nav.append('<li><a href="/feed.xml">RSS</a></li>')
     robots = '<meta name="robots" content="noindex">\n' if noindex else ""
     canonical = f'<link rel="canonical" href="https://{esc(cfg["domain"])}{esc(path)}">\n' if not noindex else ""
     return f"""<!DOCTYPE html>
@@ -290,7 +280,6 @@ def page(cfg, title, body, current, path, description=None, noindex=False):
 {robots}<title>{esc(full_title)}</title>
 {canonical}<link rel="stylesheet" href="/style.css">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="alternate" type="application/rss+xml" title="{esc(site)}" href="/feed.xml">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -345,30 +334,14 @@ def load_all(root):
             posts.append(p)
     posts.sort(key=lambda p: (p["date"], p["slug"]), reverse=True)
 
-    comments = []
-    cdir = root / "comments"
-    for path in sorted(cdir.iterdir()) if cdir.is_dir() else []:
-        if path.name.startswith("TEMPLATE") or path.name == ".gitkeep":
-            continue
-        if not path.name.endswith(".md"):
-            raise BuildError(f"comments/{path.name}: unexpected file (comments must be .md files)")
-        c = parse_dated(path, "comments", {"from", "on", "draft"}, ["from"])
-        if not HANDLE.match(c["meta"]["from"]):
-            raise BuildError(f"comments/{path.name}: 'from' may only use letters, digits, space and _ . - '")
-        if not c["draft"]:
-            comments.append(c)
-    comments.sort(key=lambda c: (c["date"], c["slug"]), reverse=True)
-
-    bio = markdown(read_text(root / "content" / "bio.md"))
-    cintro = markdown(read_text(root / "content" / "comments-intro.md"))
-    return cfg, posts, comments, bio, cintro
+    return cfg, posts
 
 
 def build(root, out):
     root, out = Path(root).resolve(), Path(out).resolve()
     if out in (root, root.parent, Path("/"), Path.home()) or root.is_relative_to(out):
         raise BuildError(f"refusing to wipe {out}")
-    cfg, posts, comments, bio, cintro = load_all(root)
+    cfg, posts = load_all(root)
     files = {}
 
     # Blog / home
@@ -414,55 +387,15 @@ def build(root, out):
         arch.append('<p class="empty">NOTHING IN THE ARCHIVE YET.</p>')
     files["archive/index.html"] = page(cfg, "Archive", "\n".join(arch), "archive", "/archive/")
 
-    # Comments
-    com = ["<h1>Comments</h1>", cintro]
-    if comments:
-        for c in comments:
-            on = c["meta"].get("on", "")
-            on_html = ""
-            if on and on in {p["slug"] for p in posts}:
-                on_html = f' on <a href="/posts/{esc(on)}/">{esc(on)}</a>'
-            com.append(
-                f'<article class="comment">\n<p class="meta">{esc(c["meta"]["from"])}{on_html} &middot; '
-                f'<time datetime="{fmt_date(c["date"])}">{fmt_date(c["date"])}</time></p>\n'
-                f'<div class="body">\n{markdown(c["body"])}\n</div>\n</article>')
-    else:
-        com.append('<p class="empty">NO LETTERS YET.</p>')
-    files["comments/index.html"] = page(cfg, "Comments", "\n".join(com), "comments", "/comments/")
-
-    # Bio
-    files["bio/index.html"] = page(
-        cfg, "Bio",
-        f'<h1>{esc(cfg["author"])}</h1>\n<div class="body">\n{bio}\n</div>',
-        "bio", "/bio/")
-
     # 404
     files["404.html"] = page(
         cfg, "Not found",
         '<h1>?FILE NOT FOUND ERROR</h1>\n<p>READY.<span class="cursor"></span></p>\n<p><a href="/">Back to the blog</a></p>',
         "", "/404.html", noindex=True)
 
-    # RSS
     base = f"https://{cfg['domain']}"
-    items = []
-    for p in posts[:20]:
-        link = f"{base}/posts/{p['slug']}/"
-        items.append(
-            "<item>"
-            f"<title>{esc(p['meta']['title'])}</title>"
-            f"<link>{esc(link)}</link>"
-            f"<guid isPermaLink=\"true\">{esc(link)}</guid>"
-            f"<pubDate>{rfc822(p['date'])}</pubDate>"
-            f"<description>{html.escape(markdown(p['body']), quote=False)}</description>"
-            "</item>")
-    files["feed.xml"] = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>'
-        f"<title>{esc(cfg['title'])}</title><link>{esc(base)}/</link>"
-        f"<description>{esc(cfg['short_description'])}</description><language>en</language>"
-        + "".join(items) + "</channel></rss>\n")
-
     files["robots.txt"] = f"User-agent: *\nAllow: /\nSitemap: {base}/sitemap.xml\n"
-    urls = ["/", "/archive/", "/comments/", "/bio/"] + [f"/posts/{p['slug']}/" for p in posts]
+    urls = ["/", "/archive/"] + [f"/posts/{p['slug']}/" for p in posts]
     files["sitemap.xml"] = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
         + "".join(f"<url><loc>{esc(base + u)}</loc></url>" for u in urls) + "</urlset>\n")
@@ -482,7 +415,7 @@ def build(root, out):
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-    return len(posts), len(comments)
+    return len(posts)
 
 
 def main():
@@ -491,11 +424,11 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "dist"))
     a = ap.parse_args()
     try:
-        np_, nc = build(a.root, a.out)
+        np_ = build(a.root, a.out)
     except BuildError as e:
         print(f"BUILD FAILED: {e}", file=sys.stderr)
         sys.exit(1)
-    print(f"Built {np_} post(s), {nc} comment(s) into {a.out}")
+    print(f"Built {np_} post(s) into {a.out}")
 
 
 if __name__ == "__main__":

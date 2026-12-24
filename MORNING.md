@@ -10,12 +10,10 @@ Look at the screenshots, or preview locally:
 python3 build.py && python3 -m http.server 8000 --directory dist
 ```
 
-Then open http://localhost:8000. Pages: Blog (home, latest 10 posts), Archive, Comments, Bio, RSS.
+Then open http://localhost:8000. Pages: Blog (home, latest 10 posts) and Archive. Comments, Bio and RSS were removed on request.
 
 Things to check, in order of importance:
 - **Subtitle.** It is word for word what you gave me, including "por punctuation". Edit `site.json` if that was a typo.
-- **Bio.** `content/bio.md` is my 3-sentence write-up of what you told me. It mentions "hedge funds" and nothing more specific. Change it freely.
-- **Comments.** There is no comment box. A comment box needs a server or a third-party service, and both are attack surface. `/comments/` is a hand-kept page, and you publish letters by adding files to `comments/` (same method as posts, see below). If you want real reader submissions, tell me. The safest option is a dedicated email alias that you copy from by hand, but that puts an address on the site.
 - **Look.** 80s home-computer screen in Babylonian (Ishtar Gate) colours: lapis-blue glazed-tile border, gold frieze bands and headings, turquoise links, limestone-cream text, terracotta for visited links. Monospace font, blinking cursor and scanlines are unchanged. It is all drawn in CSS, with no images or fonts. The cursor stops blinking if the reader has "reduce motion" set. Colours are the variables at the top of `static/style.css` if you want to tweak them.
 
 ## 2. Before you create the repo: harden your GitHub account
@@ -85,7 +83,6 @@ Use the custom-domain setup, not a redirect. A redirect would show `YOUR-USERNAM
 - Add `draft: true` under the title to save a post without publishing it.
 - Edit or delete a post the same way.
 - If a file name or front matter is wrong, the build fails and **the live site stays unchanged**. The Actions tab shows what to fix.
-- Comments work the same way: `comments/2026-12-22-name.md` with `from: Name` in the front matter (optionally `on: post-slug`).
 - `posts/TEMPLATE.md.example` has a copy-paste starter.
 
 Markdown supported: headings, bold, italic, `code`, code blocks, quotes, lists, links (http/https only). Raw HTML and images are deliberately blocked.
@@ -100,11 +97,11 @@ Markdown supported: headings, bold, italic, `code`, code blocks, quotes, lists, 
 - Tests run before every deploy, so a bad file can't ship.
 
 **Penetration checks run (40 automated tests, all passing)**
-1. **XSS fuzzing.** 38 hostile payloads (scripts, event handlers, `javascript:`/`data:` links, entity tricks, attribute breakouts, hostile titles and comment names) were pushed through every page. The output was parsed against a strict tag/attribute allowlist.
+1. **XSS fuzzing.** 38 hostile payloads (scripts, event handlers, `javascript:`/`data:` links, entity tricks, attribute breakouts, hostile titles) were pushed through every page. The output was parsed against a strict tag/attribute allowlist.
 2. **Real-browser test.** Chromium loaded all pages at desktop and phone sizes with hostile posts. Nothing executed, there were no dialogs, no CSP violations, and no request left localhost.
 3. **File-system attacks.** Path-traversal names, symlinks to `/etc/passwd`, directories posing as posts, oversize files, invalid UTF-8, hidden bidi/control characters, front-matter injection and duplicate slugs are all rejected. The output-directory wipe guard is tested.
 4. **Denial of service.** This found a **real bug**: unmatched `[` caused quadratic regex time. It's fixed with bounded patterns, and 150 KB pathological inputs now finish in under 2 seconds. Deep blockquote nesting no longer risks a crash.
-5. **Feed and sitemap.** They stay well-formed XML under hostile titles, including `]]>` tricks.
+5. **Sitemap.** It stays well-formed XML under hostile titles, including `]]>` tricks.
 6. **Workflow audit.** Pinned SHAs, empty default permissions, safe triggers, no expression injection, and an owner-only guard.
 7. **Privacy scan.** There are no emails, tokens, usernames, local paths, social links or third-party hosts anywhere in the repo or built site.
 8. **Test the tests.** Deliberately breaking escaping, the link-scheme check, the symlink check and action pinning each made the suite fail.

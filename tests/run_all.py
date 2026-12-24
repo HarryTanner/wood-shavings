@@ -120,17 +120,14 @@ PAYLOADS = [
 class Fixture:
     def __enter__(self):
         self.dir = Path(tempfile.mkdtemp(prefix="ws-test-"))
-        for name in ("site.json", "content", "static", "posts", "comments"):
+        for name in ("site.json", "static", "posts"):
             src = ROOT / name
             if src.is_dir():
                 shutil.copytree(src, self.dir / name, symlinks=True)
             elif src.exists():
                 shutil.copy(src, self.dir / name)
         (self.dir / "posts").mkdir(exist_ok=True)
-        (self.dir / "comments").mkdir(exist_ok=True)
         for f in (self.dir / "posts").glob("*"):
-            f.unlink()
-        for f in (self.dir / "comments").glob("*"):
             f.unlink()
         return self
 
@@ -171,21 +168,10 @@ class TestXSSFuzz(unittest.TestCase):
                 problems = audit_html(page.read_text("utf-8"))
                 self.assertEqual(problems, [], f"{page.relative_to(out)}: {problems[:3]}")
 
-    def test_hostile_comment_fields(self):
-        with Fixture() as fx:
-            fx.raw("2026-01-01-a.md", "---\nfrom: <script>x</script>\n---\nhi\n", "comments")
-            with self.assertRaises(build.BuildError):
-                fx.build()
-            fx.raw("2026-01-01-a.md", "---\nfrom: Bob\non: \"><script>alert(1)</script>\n---\n<script>1</script>\n", "comments")
-            out = fx.build()
-            self.assertEqual(audit_html((out / "comments/index.html").read_text()), [])
-
-    def test_feed_is_wellformed_xml_with_hostile_text(self):
+    def test_sitemap_is_wellformed_xml_with_hostile_text(self):
         with Fixture() as fx:
             fx.post("2026-01-01-x.md", title="]]> & <b> \"q\" 'a'", body="]]> <![CDATA[ & </description><x/>")
             out = fx.build()
-            root = ET.fromstring((out / "feed.xml").read_text("utf-8"))
-            self.assertEqual(root.tag, "rss")
             ET.fromstring((out / "sitemap.xml").read_text("utf-8"))
 
 
@@ -213,13 +199,9 @@ class TestInputRejection(unittest.TestCase):
             (fx.dir / "posts" / "2026-01-01-link.md").symlink_to("/etc/passwd")
             self.rejects(fx)
 
-    def test_symlink_static_and_content_rejected(self):
+    def test_symlink_static_rejected(self):
         with Fixture() as fx:
             (fx.dir / "static" / "evil.css").symlink_to("/etc/passwd")
-            self.rejects(fx)
-        with Fixture() as fx:
-            (fx.dir / "content" / "bio.md").unlink()
-            (fx.dir / "content" / "bio.md").symlink_to("/etc/passwd")
             self.rejects(fx)
 
     def test_directory_in_posts_rejected(self):
@@ -332,7 +314,6 @@ class TestBuildOutput(unittest.TestCase):
         cls.fx = Fixture().__enter__()
         cls.fx.post("2026-03-01-hello.md", title="Hello", body="A [link](https://example.org/) and [local](/archive/).")
         cls.fx.post("2026-04-01-second.md", title="Second", body="text")
-        cls.fx.raw("2026-04-02-ann.md", "---\nfrom: Ann\non: hello\n---\nNice.", "comments")
         cls.out = cls.fx.build()
         cls.real = ROOT / "dist"
         build.build(ROOT, cls.real)
@@ -364,9 +345,15 @@ class TestBuildOutput(unittest.TestCase):
         self.assertIn('<a href="/archive/">local</a>', t)
 
     def test_expected_files_exist(self):
-        for f in ["index.html", "archive/index.html", "comments/index.html", "bio/index.html",
-                  "404.html", "feed.xml", "CNAME", ".nojekyll", "style.css", "favicon.svg", "robots.txt"]:
+        for f in ["index.html", "archive/index.html", "404.html", "sitemap.xml",
+                  "CNAME", ".nojekyll", "style.css", "favicon.svg", "robots.txt"]:
             self.assertTrue((self.real / f).exists(), f)
+        for f in ["comments", "bio", "feed.xml"]:  # removed features must stay removed
+            self.assertFalse((self.real / f).exists(), f)
+        for page in self.pages():
+            t = page.read_text("utf-8")
+            for gone in ('href="/comments/', 'href="/bio/', 'href="/feed.xml', "rss+xml"):
+                self.assertNotIn(gone, t, f"{page}: {gone}")
         self.assertEqual((self.real / "CNAME").read_text().strip(), "harryjamestanner.com")
 
     def test_ordering_and_pager(self):
@@ -377,7 +364,7 @@ class TestBuildOutput(unittest.TestCase):
 
     def test_only_expected_files_in_dist(self):
         allowed = re.compile(r"^(index\.html|404\.html|CNAME|\.nojekyll|style\.css|favicon\.svg|robots\.txt|"
-                             r"feed\.xml|sitemap\.xml|(archive|comments|bio)/index\.html|posts/[a-z0-9-]+/index\.html)$")
+                             r"sitemap\.xml|archive/index\.html|posts/[a-z0-9-]+/index\.html)$")
         for out in (self.out, self.real):
             for f in out.rglob("*"):
                 if f.is_file():
@@ -430,9 +417,9 @@ class TestPrivacy(unittest.TestCase):
             self.assertIsNone(self.EMAIL.search(t), f"email-like text in {p.relative_to(ROOT)}")
             self.assertIsNone(self.SECRET.search(t), f"secret-like text in {p.relative_to(ROOT)}")
 
-    # Posts and comments are the author's own writing, so they may mention anything and link
-    # anywhere. These two checks cover everything ELSE (templates, bio, settings, styles) by
-    # building the site with no posts or comments at all. Emails and secrets are still blocked
+    # Posts are the author's own writing, so they may mention anything and link
+    # anywhere. These two checks cover everything ELSE (templates, settings, styles) by
+    # building the site with no posts at all. Emails and secrets are still blocked
     # everywhere, posts included, by test_no_emails_or_secrets_anywhere.
     def template_only_site(self):
         fx = Fixture().__enter__()
@@ -442,7 +429,7 @@ class TestPrivacy(unittest.TestCase):
     def test_site_content_has_no_identifying_leaks(self):
         dist = self.template_only_site()
         scan = [p for p in dist.rglob("*") if p.is_file()]
-        for d in ("content", "static"):
+        for d in ("static",):
             scan += [p for p in (ROOT / d).rglob("*") if p.is_file()]
         scan += [ROOT / "site.json"]
         for p in scan:
@@ -507,7 +494,7 @@ class TestRepoHygiene(unittest.TestCase):
             self.assertFalse((ROOT / n).exists(), n)
 
     def test_no_executable_content_files(self):
-        for d in ("posts", "comments", "content", "static"):
+        for d in ("posts", "static"):
             for p in (ROOT / d).glob("*"):
                 self.assertFalse(p.stat().st_mode & 0o111, f"{p} is executable")
 
