@@ -39,3 +39,7 @@ code{font-family:inherit;color:var(--gold)}
 .pager{display:flex;justify-content:space-between;gap:1rem}
 footer{color:var(--dim);font-size:.9rem}
 @media (max-width:30rem){body{padding:.6rem;font-size:16px}.screen{padding:1rem}.sitename{font-size:1.6rem}}
+figure{margin:1.5rem 0}
+img{max-width:100%;height:auto;border:1px solid var(--rule)}
+figure img{display:block}
+figcaption{color:var(--dim);font-size:.9rem;margin-top:.4rem}

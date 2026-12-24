@@ -85,7 +85,17 @@ Use the custom-domain setup, not a redirect. A redirect would show `YOUR-USERNAM
 - If a file name or front matter is wrong, the build fails and **the live site stays unchanged**. The Actions tab shows what to fix.
 - `posts/TEMPLATE.md.example` has a copy-paste starter.
 
-Markdown supported: headings, bold, italic, `code`, code blocks, quotes, lists, links (http/https only). Raw HTML and images are deliberately blocked.
+Markdown supported: headings, bold, italic, `code`, code blocks, quotes, lists, links (http/https only), and pictures from your own repo (see below). Raw HTML is deliberately blocked.
+
+## 6b. Pictures and diagrams
+
+1. Make the picture in any tool (Excalidraw, draw.io, a screenshot) and export it as **PNG** (best), JPG, GIF, WebP or SVG.
+2. Name it in lowercase with only letters, digits, `-` or `_`, for example `note-links.png`.
+3. On github.com open the **`images`** folder, click **Add file**, then **Upload files**, drop the picture in, and commit directly to `main`.
+4. In your post, on a line of its own, write: `![A short description of the picture](/images/note-links.png)`
+   The description is required (it is the caption and what screen readers read).
+
+Rules the build enforces, so a bad file can't reach the site: only files in `images/` can be used, up to 5 MB each, and the file's contents must match its type. SVGs are checked strictly (no scripts, links or external references). If an SVG is rejected, export it as PNG instead. Using a picture that isn't in `images/` makes the build fail, and the live site stays unchanged.
 
 ## 7. Security: what was done and what was tested
 

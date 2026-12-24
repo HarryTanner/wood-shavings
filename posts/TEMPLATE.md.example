@@ -8,4 +8,4 @@ Write in plain Markdown. Name the real file like this:
 
 The date comes from the file name. Add a line `draft: true` under the title to keep a post hidden.
 
-You can use # headings, *italics*, **bold**, `code`, > quotes, - lists, 1. lists, ``` code fences ```, and [links](https://example.org/). Raw HTML and images are deliberately not supported.
+You can use # headings, *italics*, **bold**, `code`, > quotes, - lists, 1. lists, ``` code fences ```, and [links](https://example.org/). Raw HTML is deliberately not supported. For a picture, upload it to the `images` folder first, then write `![Description](/images/my-picture.png)` on a line of its own.

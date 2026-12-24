@@ -32,8 +32,15 @@ const server = http.createServer((req, res) => {
       if (external.length) fail(p + ' external requests: ' + external);
       if (csp.length) fail(p + ' CSP console: ' + csp.join(' | '));
       if (dialogs.length) fail(p + ' dialog: ' + dialogs);
-      const inj = await page.evaluate(() => document.querySelectorAll('script,iframe,object,embed,form,img,style,[onclick],[onerror],[onload],[onmouseover]').length);
+      const inj = await page.evaluate(() => document.querySelectorAll('script,iframe,object,embed,form,style,[onclick],[onerror],[onload],[onmouseover]').length);
       if (inj) fail(p + ' injected active elements: ' + inj);
+      await page.waitForTimeout(100);
+      const imgs = await page.evaluate(() => [...document.images].map(i => ({ src: new URL(i.src).pathname, ok: i.complete && i.naturalWidth > 0, alt: i.alt })));
+      for (const i of imgs) {
+        if (!/^\/images\/[a-z0-9_-]+\.(png|jpe?g|gif|webp|svg)$/.test(i.src)) fail(p + ' image outside /images/: ' + i.src);
+        if (!i.ok) fail(p + ' image did not load: ' + i.src);
+        if (!i.alt) fail(p + ' image without alt text: ' + i.src);
+      }
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
       if (overflow) fail(p + ' horizontal overflow at ' + vp.name);
       // click every external link of hostile content: must not navigate away from localhost without noopener

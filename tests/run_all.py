@@ -24,7 +24,7 @@ import build  # noqa: E402
 ALLOWED_TAGS = {
     "html", "head", "meta", "title", "link", "body", "a", "div", "header", "p", "nav", "ul",
     "ol", "li", "main", "article", "section", "footer", "hr", "span", "em", "strong", "code",
-    "pre", "blockquote", "time", "br", "h1", "h2", "h3", "h4", "h5", "h6",
+    "pre", "blockquote", "time", "br", "figure", "figcaption", "img", "h1", "h2", "h3", "h4", "h5", "h6",
 }
 ALLOWED_ATTRS = {
     "html": {"lang"}, "meta": {"charset", "http-equiv", "content", "name"},
@@ -32,6 +32,7 @@ ALLOWED_ATTRS = {
     "time": {"datetime"}, "div": {"class"}, "p": {"class", "aria-hidden"},
     "section": {"class"}, "article": {"class"}, "ul": {"class"}, "nav": {"aria-label"},
     "main": {"id"}, "span": {"class"}, "h2": {"class"},
+    "img": {"src", "alt", "loading"},
 }
 
 
@@ -51,6 +52,8 @@ class Audit(HTMLParser):
                 self.problems.append(f"unexpected attribute {k} on <{tag}>")
             if k == "href":
                 self.hrefs.append((tag, v or ""))
+            if k == "src" and not re.match(r"^/images/[a-z0-9_-]+\.(png|jpe?g|gif|webp|svg)$", v or ""):
+                self.problems.append(f"<{tag}> src outside /images/: {(v or '')[:40]!r}")
 
     handle_startendtag = handle_starttag
 
@@ -95,6 +98,17 @@ PAYLOADS = [
     "[[x](https://a.example)](https://b.example)",
     "![img](https://tracker.example/p.gif)",
     "![x](x\" onerror=\"alert(1))",
+    "![x](javascript:alert(1))",
+    "![x](data:image/svg+xml,<svg onload=alert(1)>)",
+    "![x](//evil.example/a.png)",
+    "![x](/images/../../etc/passwd.png)",
+    "![x](/images/UPPER.png)",
+    "![x](/images/sub/dir.png)",
+    "![x](/images/a.png\"onerror=\"alert(1))",
+    "![x](/images/a.png?x=1)",
+    "![x](/images/a.html)",
+    "![](/images/a.png)",
+    "[![x](/images/a.png)](https://evil.example)",
     "**<b onclick=alert(1)>**",
     "*<u>*",
     "`</code><script>alert(1)</script>`",
@@ -133,6 +147,12 @@ class Fixture:
 
     def __exit__(self, *a):
         shutil.rmtree(self.dir, ignore_errors=True)
+
+    def image(self, name, data):
+        (self.dir / "images").mkdir(exist_ok=True)
+        p = self.dir / "images" / name
+        p.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+        return p
 
     def post(self, name, title="T", body="b", extra="", folder="posts"):
         (self.dir / folder / name).write_text(f"---\ntitle: {title}\n{extra}---\n\n{body}\n", encoding="utf-8")
@@ -173,6 +193,158 @@ class TestXSSFuzz(unittest.TestCase):
             fx.post("2026-01-01-x.md", title="]]> & <b> \"q\" 'a'", body="]]> <![CDATA[ & </description><x/>")
             out = fx.build()
             ET.fromstring((out / "sitemap.xml").read_text("utf-8"))
+
+
+def tiny_png():
+    import struct, zlib
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    raw = zlib.compress(b"\x00\xff\xff\xff")
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", raw) + chunk(b"IEND", b""))
+
+
+GOOD_SVG = ('<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20" '
+            'width="40" height="20"><defs><linearGradient id="g"><stop offset="0" stop-color="#3dff72"/></linearGradient>'
+            '</defs><rect width="40" height="20" fill="url(#g)" style="stroke: #fff; stroke-width: 1"/>'
+            '<text x="2" y="12" font-size="8">hi &amp; bye</text></svg>')
+
+EVIL_SVGS = {
+    "script": '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    "onload": '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+    "onclick on rect": '<svg xmlns="http://www.w3.org/2000/svg"><rect onclick="alert(1)"/></svg>',
+    "foreignObject": '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>x</div></foreignObject></svg>',
+    "image element": '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/x.png"/></svg>',
+    "anchor": '<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"><text>x</text></a></svg>',
+    "use external": '<svg xmlns="http://www.w3.org/2000/svg"><use href="https://evil.example/x.svg#a"/></svg>',
+    "use javascript": '<svg xmlns="http://www.w3.org/2000/svg"><use href="javascript:alert(1)"/></svg>',
+    "style element": '<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(https://evil.example/x.css);</style></svg>',
+    "style attr url": '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://evil.example/x)"/></svg>',
+    "fill external url": '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://evil.example/x)"/></svg>',
+    "doctype": '<!DOCTYPE svg [<!ENTITY a "x">]><svg xmlns="http://www.w3.org/2000/svg"/>',
+    "billion laughs": '<!DOCTYPE l [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]><svg xmlns="http://www.w3.org/2000/svg"><text>&b;</text></svg>',
+    "xml-stylesheet": '<?xml-stylesheet href="https://evil.example/x.css"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+    "wrong root": '<html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>',
+    "xhtml inside": '<svg xmlns="http://www.w3.org/2000/svg"><body xmlns="http://www.w3.org/1999/xhtml" onload="alert(1)"/></svg>',
+    "animate href": '<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="href" values="javascript:alert(1)"/></svg>',
+    "set": '<svg xmlns="http://www.w3.org/2000/svg"><a><set attributeName="href" to="javascript:alert(1)"/></a></svg>',
+    "use relative external": '<svg xmlns="http://www.w3.org/2000/svg"><use href="other.svg#a"/></svg>',
+    "use site-relative external": '<svg xmlns="http://www.w3.org/2000/svg"><use href="/images/other.svg#a"/></svg>',
+    "xlink external": '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="other.svg#a"/></svg>',
+    "data uri value": '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="data:text/html,x"/></svg>',
+    "malformed": '<svg xmlns="http://www.w3.org/2000/svg"><rect></svg>',
+    "not xml": "just text",
+    "hidden char": '<svg xmlns="http://www.w3.org/2000/svg"><text>a\u202eb</text></svg>',
+}
+
+
+class TestImages(unittest.TestCase):
+    def rejects(self, fx):
+        with self.assertRaises(build.BuildError):
+            fx.build()
+
+    def test_valid_images_are_built_and_audited(self):
+        with Fixture() as fx:
+            fx.image("diagram.png", tiny_png())
+            fx.image("graph.svg", GOOD_SVG)
+            fx.post("2026-01-01-pic.md", body="![A diagram of a graph](/images/diagram.png)\n\nText ![inline](/images/graph.svg) text.")
+            out = fx.build()
+            self.assertTrue((out / "images/diagram.png").read_bytes().startswith(b"\x89PNG"))
+            self.assertTrue((out / "images/graph.svg").exists())
+            page = (out / "posts/pic/index.html").read_text("utf-8")
+            self.assertIn('<figure><img src="/images/diagram.png" alt="A diagram of a graph" loading="lazy">', page)
+            self.assertIn("<figcaption>A diagram of a graph</figcaption>", page)
+            self.assertNotIn("<p><figure>", page)
+            for html_file in out.rglob("*.html"):
+                self.assertEqual(audit_html(html_file.read_text("utf-8")), [], str(html_file))
+
+    def test_alt_text_is_escaped_in_every_context(self):
+        nasty = 'x" onerror="alert(1)" <script>alert(2)</script> & \'q\''
+        with Fixture() as fx:
+            fx.image("a.png", tiny_png())
+            fx.post("2026-01-01-alt.md", body=f"![{nasty}](/images/a.png)\n\ntext ![{nasty}](/images/a.png) more")
+            out = fx.build()
+            page = (out / "posts/alt/index.html").read_text("utf-8")
+            self.assertEqual(audit_html(page), [])
+            self.assertNotIn("<script", page)
+            self.assertNotIn('onerror="alert', page)
+            self.assertIn("&quot; onerror=&quot;alert(1)&quot;", page)
+
+    def test_missing_image_fails_the_build(self):
+        with Fixture() as fx:
+            fx.post("2026-01-01-pic.md", body="![oops](/images/nothere.png)")
+            self.rejects(fx)
+
+    def test_unusable_image_syntax_becomes_plain_text(self):
+        with Fixture() as fx:
+            fx.image("a.png", tiny_png())
+            bad = ["![x](https://evil.example/a.png)", "![x](//evil.example/a.png)", "![x](javascript:alert(1))",
+                   "![x](/images/../a.png)", "![x](/images/A.png)", "![x](/images/sub/a.png)",
+                   "![x](/images/a.png?x=1)", "![x](/images/a.html)", "![](/images/a.png)"]
+            fx.post("2026-01-01-bad.md", body="\n\n".join(bad))
+            out = fx.build()
+            page = (out / "posts/bad/index.html").read_text("utf-8")
+            self.assertNotIn("<img", page)
+            self.assertEqual(audit_html(page), [])
+
+    def test_bad_image_names_and_types_rejected(self):
+        for name in ["UPPER.png", "has space.png", "a.html", "a.js", "a.exe", "a.png.exe", "a..png",
+                     ".hidden.png", "a.php", "a.svgz", "-x.png", "a.PNG"]:
+            with self.subTest(name=name), Fixture() as fx:
+                fx.image(name, tiny_png())
+                self.rejects(fx)
+
+    def test_contents_must_match_extension(self):
+        cases = {"fake.png": "<html><script>alert(1)</script></html>", "fake.jpg": tiny_png(),
+                 "fake.gif": tiny_png(), "fake.webp": tiny_png(), "empty.png": b""}
+        for name, data in cases.items():
+            with self.subTest(name=name), Fixture() as fx:
+                fx.image(name, data)
+                self.rejects(fx)
+
+    def test_hostile_svgs_rejected(self):
+        for label, svg in EVIL_SVGS.items():
+            with self.subTest(label=label), Fixture() as fx:
+                fx.image("evil.svg", svg)
+                self.rejects(fx)
+
+    def test_svg_that_is_fine_is_accepted(self):
+        with Fixture() as fx:
+            fx.image("ok.svg", GOOD_SVG)
+            fx.build()
+
+    def test_symlinks_and_folders_rejected(self):
+        with Fixture() as fx:
+            (fx.dir / "images").mkdir()
+            (fx.dir / "images" / "link.png").symlink_to("/etc/passwd")
+            self.rejects(fx)
+        with Fixture() as fx:
+            (fx.dir / "images").mkdir()
+            (fx.dir / "images" / "sub.png").mkdir()
+            self.rejects(fx)
+        with Fixture() as fx:
+            real = fx.dir / "elsewhere"
+            real.mkdir()
+            (real / "a.png").write_bytes(tiny_png())
+            (fx.dir / "images").symlink_to(real)
+            self.rejects(fx)
+
+    def test_oversize_image_rejected(self):
+        with Fixture() as fx:
+            fx.image("big.png", tiny_png() + b"0" * (build.MAX_IMAGE_BYTES + 1))
+            self.rejects(fx)
+
+    def test_gitkeep_is_ignored(self):
+        with Fixture() as fx:
+            fx.image(".gitkeep", b"")
+            out = fx.build()
+            self.assertFalse((out / "images").exists())
+
+    def test_no_image_dir_is_fine(self):
+        with Fixture() as fx:
+            fx.post("2026-01-01-x.md")
+            fx.build()
 
 
 class TestInputRejection(unittest.TestCase):
@@ -337,7 +509,9 @@ class TestBuildOutput(unittest.TestCase):
             self.assertIn("default-src 'none'", t)
             self.assertNotIn("'unsafe-inline'", t)
             self.assertNotIn("'unsafe-eval'", t)
-            self.assertNotRegex(t.lower(), r"<script|<iframe|<object|<embed|<form|<img|style=")
+            self.assertNotRegex(t.lower(), r"<script|<iframe|<object|<embed|<form|style=")
+            for src in re.findall(r'<img [^>]*src="([^"]*)"', t):
+                self.assertRegex(src, r"^/images/[a-z0-9_-]+\.(png|jpe?g|gif|webp|svg)$")
 
     def test_external_links_have_noopener(self):
         t = (self.out / "posts/hello/index.html").read_text("utf-8")
@@ -364,7 +538,7 @@ class TestBuildOutput(unittest.TestCase):
 
     def test_only_expected_files_in_dist(self):
         allowed = re.compile(r"^(index\.html|404\.html|CNAME|\.nojekyll|style\.css|favicon\.svg|robots\.txt|"
-                             r"sitemap\.xml|archive/index\.html|posts/[a-z0-9-]+/index\.html)$")
+                             r"sitemap\.xml|archive/index\.html|posts/[a-z0-9-]+/index\.html|images/[a-z0-9_-]+\.(png|jpe?g|gif|webp|svg))$")
         for out in (self.out, self.real):
             for f in out.rglob("*"):
                 if f.is_file():
@@ -486,7 +660,7 @@ class TestRepoHygiene(unittest.TestCase):
                     "urllib.request", "socket", "requests"):
             self.assertNotIn(bad, src, bad)
         imports = set(re.findall(r"^(?:import|from)\s+([\w.]+)", src, re.M))
-        stdlib_ok = {"argparse", "html", "json", "re", "shutil", "sys", "unicodedata", "datetime", "pathlib", "urllib.parse"}
+        stdlib_ok = {"argparse", "html", "json", "re", "shutil", "sys", "unicodedata", "datetime", "pathlib", "urllib.parse", "xml.etree.ElementTree"}
         self.assertLessEqual(imports, stdlib_ok)
 
     def test_no_dependency_manifests(self):

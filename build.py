@@ -13,6 +13,7 @@ import re
 import shutil
 import sys
 import unicodedata
+import xml.etree.ElementTree as ET
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,6 +25,10 @@ MAX_TITLE = 140
 POST_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$")
 FRONT_KEY = re.compile(r"^([a-z]+):[ \t]*(.*)$")
 REL_URL = re.compile(r"^/[A-Za-z0-9\-._~/#?=&%]*$")
+MAX_IMAGE_BYTES = 5_000_000
+IMG_URL = re.compile(r"^/images/([a-z0-9][a-z0-9_-]{0,60}\.(png|jpe?g|gif|webp|svg))$")
+FULL_IMAGE = re.compile(r"^!\[([^\]\n]{1,200})\]\(([^)\s]{1,300})\)$")
+_IMAGE_REFS = set()  # every /images/ file the posts use; build() checks they all exist
 ABS_URL_CHARS = re.compile(r"^[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%()]+$")
 
 # C0/C1 controls (except \n and \t), bidi overrides/isolates, line/para
@@ -115,6 +120,81 @@ def parse_dated(path, kind, allowed, required):
     return {"date": d, "slug": m.group(2), "meta": meta, "body": body, "draft": draft == "true"}
 
 
+# ----------------------------------------------------------------- images
+SVG_NS = "http://www.w3.org/2000/svg"
+SVG_TAGS = {"svg", "g", "defs", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+            "text", "tspan", "title", "desc", "linearGradient", "radialGradient", "stop", "clipPath",
+            "marker", "symbol", "use", "pattern"}
+SVG_ATTRS = {"id", "class", "x", "y", "x1", "x2", "y1", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy",
+             "width", "height", "d", "points", "transform", "fill", "stroke", "stroke-width",
+             "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset",
+             "stroke-opacity", "fill-opacity", "opacity", "fill-rule", "clip-rule", "viewBox",
+             "preserveAspectRatio", "xmlns", "version", "font-family", "font-size", "font-weight",
+             "font-style", "text-anchor", "dominant-baseline", "dx", "dy", "offset", "stop-color",
+             "stop-opacity", "gradientUnits", "gradientTransform", "href", "clip-path", "marker-start",
+             "marker-mid", "marker-end", "markerWidth", "markerHeight", "refX", "refY", "orient",
+             "markerUnits", "patternUnits", "patternTransform", "space", "style", "role", "aria-label"}
+SVG_BAD_VALUE = re.compile(r"(?i)javascript:|data:|vbscript:|@import|expression\(|://|url\((?!['\"]?#)")
+SVG_STYLE_OK = re.compile(r"^[A-Za-z0-9#.,:;%\s()_-]*$")
+
+
+def check_svg(name, data):
+    """Strict allow-list check. An SVG opened directly runs with the site's origin, so it
+    must contain nothing active: no scripts, handlers, external references or CSS tricks."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise BuildError(f"images/{name}: SVG is not valid UTF-8")
+    if FORBIDDEN_CHARS.search(text) or re.search(r"(?i)<!doctype|<!entity|<\?(?!xml\s)", text):
+        raise BuildError(f"images/{name}: SVG contains a DOCTYPE, entity, processing instruction or hidden character")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as e:
+        raise BuildError(f"images/{name}: SVG is not well-formed ({e})")
+    if root.tag != f"{{{SVG_NS}}}svg":
+        raise BuildError(f"images/{name}: root element must be a plain <svg>")
+    for el in root.iter():
+        ns, _, tag = el.tag.rpartition("}")
+        if ns != "{" + SVG_NS or tag not in SVG_TAGS:
+            raise BuildError(f"images/{name}: SVG element <{tag}> is not allowed. Export as PNG instead.")
+        for key, val in el.attrib.items():
+            local = key.rpartition("}")[2]
+            if local not in SVG_ATTRS or local.lower().startswith("on"):
+                raise BuildError(f"images/{name}: SVG attribute {local!r} is not allowed. Export as PNG instead.")
+            if local == "href" and not val.startswith("#"):
+                raise BuildError(f"images/{name}: SVG may only link to its own parts (#...)")
+            if local != "xmlns" and SVG_BAD_VALUE.search(val):
+                raise BuildError(f"images/{name}: SVG attribute {local!r} has a disallowed value")
+            if local == "style" and not SVG_STYLE_OK.match(val):
+                raise BuildError(f"images/{name}: SVG style attribute has disallowed characters")
+
+
+def load_image(path):
+    name = path.name
+    m = re.match(r"^[a-z0-9][a-z0-9_-]{0,60}\.(png|jpg|jpeg|gif|webp|svg)$", name)
+    if not m:
+        raise BuildError(f"images/{name}: name must be lowercase letters, digits, - or _ with a "
+                         "png/jpg/jpeg/gif/webp/svg extension")
+    if path.is_symlink() or not path.is_file():
+        raise BuildError(f"images/{name}: must be a plain file")
+    if path.stat().st_size > MAX_IMAGE_BYTES:
+        raise BuildError(f"images/{name}: larger than {MAX_IMAGE_BYTES // 1_000_000} MB")
+    data = path.read_bytes()
+    ext = m.group(1)
+    magic_ok = {
+        "png": data.startswith(b"\x89PNG\r\n\x1a\n"),
+        "jpg": data.startswith(b"\xff\xd8\xff"), "jpeg": data.startswith(b"\xff\xd8\xff"),
+        "gif": data[:6] in (b"GIF87a", b"GIF89a"),
+        "webp": data[:4] == b"RIFF" and data[8:12] == b"WEBP",
+        "svg": True,
+    }[ext]
+    if not magic_ok:
+        raise BuildError(f"images/{name}: contents do not match the .{ext} extension")
+    if ext == "svg":
+        check_svg(name, data)
+    return data
+
+
 # --------------------------------------------------------------- markdown
 def safe_url(url):
     """Return a safe URL string or None."""
@@ -138,6 +218,7 @@ INLINE = re.compile(
     # Every quantifier is bounded so hostile input cannot cause quadratic
     # (ReDoS) behaviour while scanning for a closing delimiter.
     r"`(?P<code>[^`\n]{1,1000})`"
+    r"|!\[(?P<atext>[^\]\n]{1,200})\]\((?P<aurl>[^)\s]{1,300})\)"
     r"|\[(?P<ltext>[^\]\n]{1,300})\]\((?P<lurl>[^)\s]{1,2000})\)"
     r"|\*\*(?P<bold>[^*\n]{1,1000})\*\*"
     r"|\*(?P<ital>[^*\n]{1,1000})\*"
@@ -151,6 +232,12 @@ def inline(text, depth=0, in_link=False):
         pos = m.end()
         if m.group("code") is not None:
             out.append(f"<code>{esc(m.group('code'))}</code>")
+        elif m.group("atext") is not None:
+            if IMG_URL.match(m.group("aurl")) and not in_link:
+                _IMAGE_REFS.add(m.group("aurl"))
+                out.append(f'<img src="{esc(m.group("aurl"))}" alt="{esc(m.group("atext"))}" loading="lazy">')
+            else:  # remote, malformed or unexpected image: shown as plain text, never loaded
+                out.append(esc(m.group(0)))
         elif m.group("ltext") is not None:
             url = safe_url(m.group("lurl"))
             if url is None or in_link or depth > 3:
@@ -177,7 +264,15 @@ def markdown(text, qdepth=0):
 
     def flush():
         if para:
-            out.append("<p>" + inline(" ".join(s.strip() for s in para)) + "</p>")
+            joined = " ".join(s.strip() for s in para)
+            fm = FULL_IMAGE.match(joined)
+            if fm and IMG_URL.match(fm.group(2)):
+                _IMAGE_REFS.add(fm.group(2))
+                alt = esc(fm.group(1))
+                out.append(f'<figure><img src="{esc(fm.group(2))}" alt="{alt}" loading="lazy">'
+                           f"<figcaption>{alt}</figcaption></figure>")
+            else:
+                out.append("<p>" + inline(joined) + "</p>")
             para.clear()
 
     while i < n:
@@ -341,6 +436,7 @@ def build(root, out):
     root, out = Path(root).resolve(), Path(out).resolve()
     if out in (root, root.parent, Path("/"), Path.home()) or root.is_relative_to(out):
         raise BuildError(f"refusing to wipe {out}")
+    _IMAGE_REFS.clear()
     cfg, posts = load_all(root)
     files = {}
 
@@ -409,12 +505,29 @@ def build(root, out):
             raise BuildError(f"static/{path.name}: only plain .css and .svg files are allowed")
         files[path.name] = read_text(path)
 
+    # Images (validated one by one; every image a post uses must exist)
+    images = {}
+    idir = root / "images"
+    if idir.is_symlink() or (idir.exists() and not idir.is_dir()):
+        raise BuildError("images: must be a plain folder")
+    if idir.is_dir():
+        for path in sorted(idir.iterdir()):
+            if path.name != ".gitkeep":
+                images[path.name] = load_image(path)
+    for ref in sorted(_IMAGE_REFS):
+        if ref.rsplit("/", 1)[1] not in images:
+            raise BuildError(f"a post uses {ref} but images/{ref.rsplit('/', 1)[1]} does not exist")
+
     if out.exists():
         shutil.rmtree(out)
     for rel, content in files.items():
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
+    for name, data in images.items():
+        target = out / "images" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
     return len(posts)
 
 
